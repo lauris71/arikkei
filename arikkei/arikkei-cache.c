@@ -46,7 +46,7 @@ arikkei_string_free (void *str)
 }
 
 void arikkei_cache_setup_full (ArikkeiCache *cache, unsigned int size,
-			      unsigned int (* key_hash) (const void *),
+			      uint64_t (* key_hash) (const void *key_ptr, uint64_t seed),
 			      unsigned int (* key_equal) (const void *, const void *),
 				  void *(* key_dup) (const void *key),
 				  void (* key_free) (void *key),
@@ -116,7 +116,7 @@ remove_entry_from_list (ArikkeiCache *cache, int pos)
 static void
 arikkei_cache_remove_entry (ArikkeiCache *cache, int pos)
 {
-	arikkei_dict_remove_pval (&cache->dict, cache->entries[pos].key);
+	arikkei_dict_remove(&cache->dict, &cache->entries[pos].key);
 	if (cache->key_free) cache->key_free (cache->entries[pos].key);
 	if (cache->object_free) cache->object_free (cache->entries[pos].object);
 	cache->currentsize -= cache->entries[pos].size;
@@ -157,7 +157,7 @@ arikkei_cache_insert (ArikkeiCache *cache, const void *key, void *object, unsign
 		} else {
 			/* Remove existing object */
 			remove_entry_from_list (cache, pos);
-			arikkei_dict_remove_pval (&cache->dict, cache->entries[pos].key);
+			arikkei_dict_remove(&cache->dict, &cache->entries[pos].key);
 			if (cache->key_free) cache->key_free (cache->entries[pos].key);
 			if (cache->object_free) cache->object_free (cache->entries[pos].object);
 			cache->currentsize -= cache->entries[pos].size;
@@ -189,7 +189,7 @@ arikkei_cache_insert (ArikkeiCache *cache, const void *key, void *object, unsign
 	cache->entries[pos].prev = -1;
 	if (cache->last < 0) cache->last = pos;
 	void *valptr = (char *) 0 + pos + 1;
-	arikkei_dict_insert_pval (&cache->dict, cache->entries[pos].key, valptr);
+	arikkei_dict_insert(&cache->dict, &cache->entries[pos].key, &valptr);
 	cache->currentsize += size;
 }
 

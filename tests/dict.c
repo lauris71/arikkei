@@ -5,6 +5,7 @@
 
 #include <arikkei/arikkei-dict.h>
 #include <arikkei/arikkei-utils.h>
+#include <arikkei/hash.h>
 
 #include "unity/unity.h"
 
@@ -44,10 +45,10 @@ generate_val(uint8_t val[], unsigned int size, unsigned int idx)
     }
 }
 
-static unsigned int
-val_hash(const void *data)
+static uint64_t
+val_hash(const void *data, uint64_t seed)
 {
-    return arikkei_memory_hash(data, val_size);
+    return arikkei_hash_bytes(data, val_size, seed);
 }
 
 static unsigned int
@@ -59,7 +60,7 @@ val_equal(const void *lhs, const void *rhs)
 static unsigned int
 remove_odd (const void *key, const void *val, void *data)
 {
-    unsigned int hval = arikkei_memory_hash(key, key_size);
+    uint64_t hval = arikkei_memory_hash(key, key_size, 0);
     return hval & 1;
 }
 
@@ -148,7 +149,7 @@ test_dict_n_elements(unsigned int add)
     srand(0);
     for (unsigned int i = 0; i < add; i++) {
         generate_key(key, key_size, i);
-        unsigned int hval = arikkei_memory_hash(key, key_size);
+        unsigned int hval = arikkei_memory_hash(key, key_size, 0);
         if (hval & 1) {
             TEST_ASSERT(!arikkei_dict_exists(&dict, key));
         } else {

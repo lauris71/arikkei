@@ -37,7 +37,7 @@ struct _ArikkeiCache {
 };
 
 void arikkei_cache_setup_full (ArikkeiCache *cache, unsigned int size,
-			      unsigned int (* key_hash) (const void *),
+			      uint64_t (* key_hash) (const void *key_ptr, uint64_t seed),
 			      unsigned int (* key_equal) (const void *, const void *),
 				  void *(* key_dup) (const void *key),
 				  void (* key_free) (void *key),

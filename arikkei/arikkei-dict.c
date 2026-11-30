@@ -20,6 +20,7 @@
 
 #include "arikkei-dict.h"
 #include "arikkei-utils.h"
+#include "hash.h"
 
 #ifdef _WIN32
 #define aligned_alloc(a,s) _aligned_malloc(s,a)
@@ -55,14 +56,18 @@ val_ptr(ArikkeiDict *dict, ArikkeiDictEntry *entry)
 	return (char *) entry + dict->val_offset;
 }
 
-#define ROOT_ENTRY(d,i) ((ArikkeiDictEntry *) ((char *) (d)->entries + (d)->root_size * (d)->entry_size + (i) * (d)->entry_size))
-
-#define ENTRY(d,i) ((ArikkeiDictEntry *) ((char *) (d)->entries + (i) * (d)->entry_size))
-#define ENTRY_IS_EMPTY(e) ((e)->next == EMPTY)
-#define ENTRY_IS_LAST(e) ((e)->next == END)
-
 /* NULL key indicates that we want to keep the existing key */
-
+/**
+ * @brief Set the entry object
+ * 
+ * @param dict The dictionary
+ * @param pos The entry position
+ * @param next The next entry in list
+ * @param hash The hash value of key
+ * @param key The key value (NULL to keep the previous key)
+ * @param val The data value
+ * @param replace 1 if the entry is previously set
+ */
 static void
 set_entry(ArikkeiDict *dict, unsigned int pos, unsigned int next, uint32_t hash, const void *key, const void *val, unsigned int replace)
 {
@@ -110,7 +115,7 @@ allocate_entries(unsigned int size, unsigned int root_size, unsigned int entry_s
 
 void
 arikkei_dict_setup_full (ArikkeiDict *dict, unsigned int hashsize,
-			 unsigned int (* hash) (const void *),
+			 uint64_t (* hash) (const void *key_ptr, uint64_t seed),
 			 unsigned int (* equal) (const void *, const void *))
 {
 	arikkei_dict_setup_sizes(dict, hashsize, 8, 8, hash, equal);
@@ -125,7 +130,7 @@ align16 (unsigned int v)
 void
 arikkei_dict_setup_sizes (ArikkeiDict *dict, unsigned int hashsize,
 			  unsigned int key_size, unsigned int val_size,
-			  unsigned int (* hash) (const void *),
+			  uint64_t (* hash) (const void *key_ptr, uint64_t seed),
 			  unsigned int (* equal) (const void *, const void *))
 {
 	if (hashsize < 3) hashsize = 3;
@@ -177,11 +182,14 @@ dict_reallocate (ArikkeiDict *dict, unsigned int new_root_size)
 		unsigned int pos = hval;
 		do {
 			ArikkeiDictEntry *entry = dict_entry_ptr(dict, pos);
-			unsigned int new_hval = dict->hash(key_ptr(dict, entry)) % new_root_size;
-			ArikkeiDictEntry *new_root_entry = entry_ptr(dict, new_entries, new_hval);
+			uint64_t new_hash = dict->hash(key_ptr(dict, entry), dict->seed);
+			uint32_t new_root_idx = new_hash % new_root_size;
+			uint32_t new_hval = new_hash >> 32;
+			ArikkeiDictEntry *new_root_entry = entry_ptr(dict, new_entries, new_root_idx);
 			if (new_root_entry->next == EMPTY) {
-				// Add new root
+				/* Copy old root to new and update hash */
 				memcpy(new_root_entry, entry, dict->entry_size);
+				new_root_entry->hash = new_hval;
 				new_root_entry->next = END;
 			} else {
 				unsigned int new_next = new_root_entry->next;
@@ -189,6 +197,7 @@ dict_reallocate (ArikkeiDict *dict, unsigned int new_root_size)
 				ArikkeiDictEntry *new_entry = entry_ptr(dict, new_entries, new_free);
 				new_free = new_entry->next;
 				memcpy(new_entry, entry, dict->entry_size);
+				new_entry->hash = new_hval;
 				new_entry->next = new_next;
 			}
 			pos = entry->next;
@@ -221,24 +230,23 @@ arikkei_dict_release (ArikkeiDict *dict)
 void
 arikkei_dict_insert(ArikkeiDict *dict, const void *key, const void *val)
 {
-	uint32_t hash = dict->hash(key);
-	unsigned int pos = hash % dict->root_size;
-	ArikkeiDictEntry *root_entry = dict_entry_ptr(dict, pos);
+	uint64_t hash = dict->hash(key, dict->seed);
+	uint32_t root_idx = hash % dict->root_size;
+	uint32_t hval = hash >> 32;
+	ArikkeiDictEntry *root_entry = dict_entry_ptr(dict, root_idx);
 	if(root_entry->next == EMPTY) {
-		set_entry(dict, pos, END, hash, key, val, 0);
+		set_entry(dict, root_idx, END, hval, key, val, 0);
 		return;
 	}
-	if ((hash == root_entry->hash) && dict->equal(key, key_ptr(dict, root_entry))) {
-		assert(hash == root_entry->hash);
-		set_entry(dict, pos, root_entry->next, hash, NULL, val, 1);
+	if ((hval == root_entry->hash) && dict->equal(key, key_ptr(dict, root_entry))) {
+		set_entry(dict, root_idx, root_entry->next, hval, NULL, val, 1);
 		return;
 	}
-	pos = root_entry->next;
+	unsigned int pos = root_entry->next;
 	while (pos != END) {
 		ArikkeiDictEntry *entry = dict_entry_ptr(dict, pos);
-		if ((hash == entry->hash) && dict->equal(key, key_ptr(dict, entry))) {
-			assert(hash == entry->hash);
-			set_entry(dict, pos, entry->next, hash, NULL, val, 1);
+		if ((hval == entry->hash) && dict->equal(key, key_ptr(dict, entry))) {
+			set_entry(dict, pos, entry->next, hval, NULL, val, 1);
 			return;
 		}
 		pos = entry->next;
@@ -247,7 +255,7 @@ arikkei_dict_insert(ArikkeiDict *dict, const void *key, const void *val)
 		pos = dict->free;
 		ArikkeiDictEntry *entry = dict_entry_ptr(dict, pos);
 		dict->free = entry->next;
-		set_entry(dict, pos, root_entry->next, hash, key, val, 0);
+		set_entry(dict, pos, root_entry->next, hval, key, val, 0);
 		root_entry->next = pos;
 		return;
 	}
@@ -258,12 +266,12 @@ arikkei_dict_insert(ArikkeiDict *dict, const void *key, const void *val)
 unsigned int
 arikkei_dict_remove(ArikkeiDict *dict, const void *key)
 {
-	uint32_t hash = dict->hash(key);
-	unsigned int root = hash % dict->root_size;
-	ArikkeiDictEntry *root_entry = dict_entry_ptr(dict, root);
+	uint64_t hash = dict->hash(key, dict->seed);
+	uint32_t root_idx = hash % dict->root_size;
+	uint32_t hval = hash >> 32;
+	ArikkeiDictEntry *root_entry = dict_entry_ptr(dict, root_idx);
 	if (root_entry->next == EMPTY) return 0;
-	if ((hash == root_entry->hash) && dict->equal (key, key_ptr(dict, root_entry))) {
-		assert(hash == root_entry->hash);
+	if ((hval == root_entry->hash) && dict->equal (key, key_ptr(dict, root_entry))) {
 		/* Have to remove root key */
 		clear_entry(dict, root_entry);
 		/* Move next key to root position */
@@ -272,6 +280,7 @@ arikkei_dict_remove(ArikkeiDict *dict, const void *key)
 			ArikkeiDictEntry *entry = dict_entry_ptr(dict, pos);
 			memcpy(root_entry, entry, dict->entry_size);
 			/* Add old entry to the free list */
+			entry->hash = hval;
 			entry->next = dict->free;
 			dict->free = pos;
 		} else {
@@ -283,8 +292,7 @@ arikkei_dict_remove(ArikkeiDict *dict, const void *key)
 	int pos = root_entry->next;
 	while (pos != END) {
 		ArikkeiDictEntry *entry = dict_entry_ptr(dict, pos);
-		if ((hash == entry->hash) && dict->equal (key, key_ptr(dict, entry))) {
-			assert(hash == entry->hash);
+		if ((hval == entry->hash) && dict->equal (key, key_ptr(dict, entry))) {
 			clear_entry(dict, entry);
 			prev_entry->next = entry->next;
 			entry->next = dict->free;
@@ -325,27 +333,20 @@ arikkei_dict_exists(ArikkeiDict *dict, const void *key)
 	return arikkei_dict_lookup(dict, key) != NULL;
 }
 
-unsigned int
-arikkei_dict_exists_pval (ArikkeiDict *dict, const void *key)
-{
-	return arikkei_dict_lookup(dict, &key) != NULL;
-}
-
 const void *
 arikkei_dict_lookup (ArikkeiDict *dict, const void *key)
 {
-	uint32_t hash = dict->hash(key);
-	unsigned int pos = hash % dict->root_size;
-	ArikkeiDictEntry *entry = dict_entry_ptr(dict, pos);
+	uint64_t hash = dict->hash(key, dict->seed);
+	uint32_t root_idx = hash % dict->root_size;
+	uint32_t hval = hash >> 32;
+	ArikkeiDictEntry *entry = dict_entry_ptr(dict, root_idx);
 	if (entry->next == EMPTY) return NULL;
-	if ((hash == entry->hash) && dict->equal (key, key_ptr(dict, entry))) {
-		assert(hash == entry->hash);
+	if ((hval == entry->hash) && dict->equal (key, key_ptr(dict, entry))) {
 		return val_ptr(dict, entry);
 	}
-	for (pos = entry->next; pos != END; pos = entry->next) {
+	for (unsigned int pos = entry->next; pos != END; pos = entry->next) {
 		entry = dict_entry_ptr(dict, pos);
-		if ((hash == entry->hash) && dict->equal (key, key_ptr(dict, entry))) {
-			assert(hash == entry->hash);
+		if ((hval == entry->hash) && dict->equal (key, key_ptr(dict, entry))) {
 			return val_ptr(dict, entry);
 		}
 	}
@@ -353,22 +354,15 @@ arikkei_dict_lookup (ArikkeiDict *dict, const void *key)
 }
 
 const void *
-arikkei_dict_lookup_pval (ArikkeiDict *dict, const void *key)
-{
-	void **val = (void **) arikkei_dict_lookup(dict, &key);
-	return (val) ? *val : NULL;
-}
-
-const void *
-arikkei_dict_lookup_foreign (ArikkeiDict *dict, const void *foreign_key, unsigned int hash, unsigned int (*equal) (const void *lhs, const void *rhs))
+arikkei_dict_lookup_foreign (ArikkeiDict *dict, const void *foreign_key, uint64_t hash, unsigned int (*equal) (const void *lhs, const void *rhs))
 {
 	if (!foreign_key) return NULL;
 	unsigned int pos = hash % dict->root_size;
+	unsigned int hval = hash >> 32;
 	if (dict_entry_ptr(dict, pos)->next == EMPTY) return NULL;
 	do {
 		ArikkeiDictEntry *entry = dict_entry_ptr(dict, pos);
-		if ((hash == entry->hash) && equal (foreign_key, key_ptr(dict, entry))) {
-			assert(hash == entry->hash);
+		if ((hval == entry->hash) && equal(foreign_key, key_ptr(dict, entry))) {
 			return val_ptr(dict, entry);
 		}
 		pos = entry->next;
@@ -463,15 +457,11 @@ arikkei_dict_get_stats (ArikkeiDict *dict, unsigned int *n_entries, unsigned int
 	}
 }
 
-unsigned int
-arikkei_string_hash (const void *data)
+uint64_t
+arikkei_string_hash(const void *key_ptr, uint64_t seed)
 {
-	const uint8_t *p = *((const uint8_t **) data);
-	unsigned int hval = *p;
-	if (hval) {
-		for (p = p + 1; *p; p++) hval = (hval << 5) - hval + *p;
-	}
-	return hval;
+	const char *p = *((const char **) key_ptr);
+	return arikkei_hash_bytes(p, (p) ? strlen(p) : 0, seed);
 }
 
 unsigned int
@@ -482,10 +472,11 @@ arikkei_string_equal (const void *l, const void *r)
 	return !strcmp (lhs, rhs);
 }
 
-unsigned int
-arikkei_pointer_hash (const void *data)
+uint64_t
+arikkei_pointer_hash(const void *key_ptr, uint64_t seed)
 {
-	return arikkei_memory_hash (data, 8);
+	uint64_t val = *((uintptr_t *) key_ptr);
+	return arikkei_hash_u64(val, seed);
 }
 
 unsigned int
@@ -494,14 +485,11 @@ arikkei_pointer_equal (const void *l, const void *r)
 	return *((const void **) l) == *((const void **) r);
 }
 
-unsigned int
-arikkei_int32_hash (const void *data)
+uint64_t
+arikkei_int32_hash (const void *key_ptr, uint64_t seed)
 {
-	uint32_t x = *((const uint32_t *) data);
-	x = ((x >> 16) ^ x) * 0x45d9f3b;
-	x = ((x >> 16) ^ x) * 0x45d9f3b;
-	x = (x >> 16) ^ x;
-	return x;
+	uint32_t val = *((uint32_t *) key_ptr);
+	return arikkei_hash_u64(val, seed);
 }
 
 unsigned int
@@ -512,14 +500,11 @@ arikkei_int32_equal (const void *l, const void *r)
 	return *lhs == *rhs;
 }
 
-unsigned int
-arikkei_int64_hash (const void *data)
+uint64_t
+arikkei_int64_hash (const void *key_ptr, uint64_t seed)
 {
-	uint64_t x = *((const uint64_t *) data);
-	x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ULL;
-	x = (x ^ (x >> 27)) * 0x94d049bb133111ebULL;
-	x = x ^ (x >> 31);
-	return (unsigned int) x;
+	uint64_t val = *((uint64_t *) key_ptr);
+	return arikkei_hash_u64(val, seed);
 }
 
 unsigned int
@@ -528,16 +513,10 @@ arikkei_int64_equal (const void *l, const void *r)
 	return *((const uint64_t *) l) == *((const uint64_t *) r);
 }
 
-uint32_t
-arikkei_memory_hash (const void *data, unsigned int size)
+uint64_t
+arikkei_memory_hash (const void *data, unsigned int size, uint64_t seed)
 {
-	const uint8_t *p = (const uint8_t *) data;
-	// FNV 1a
-	uint32_t hval = 2166136261;
-	for (unsigned int i = 0; i < size; i++) {
-		hval = (hval ^ p[i]) * 16777619;
-	}
-	return hval;
+	return arikkei_hash_bytes(data, size, seed);
 }
 
 unsigned int

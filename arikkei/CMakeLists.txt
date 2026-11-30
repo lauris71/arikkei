@@ -10,6 +10,7 @@ set(ARIKKEI_HEADERS
 	arikkei-token.h
 	arikkei-url.h
 	arikkei-utils.h
+	hash.h
 	tinycthread.h
 )
 
@@ -22,6 +23,7 @@ set(ARIKKEI_SOURCES
 	arikkei-token.c
 	arikkei-url.c
     arikkei-utils.c
+	hash.c
     tinycthread.c
 )
 
