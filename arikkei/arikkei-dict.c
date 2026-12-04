@@ -33,15 +33,15 @@
 #define END 1
 
 static ArikkeiDictEntry *
-entry_ptr(ArikkeiDict *dict, ArikkeiDictEntry *entries, unsigned int pos)
+ENTRY_PTR(ArikkeiDictEntry *entries, unsigned int pos, unsigned int entry_size)
 {
-	return (ArikkeiDictEntry *) ((char *) entries + pos * dict->entry_size);
+	return (ArikkeiDictEntry *) ((char *) entries + pos * entry_size);
 }
 
 static ArikkeiDictEntry *
-dict_entry_ptr(ArikkeiDict *dict, unsigned int pos)
+entry_ptr(ArikkeiDict *dict, unsigned int pos)
 {
-	return entry_ptr(dict, dict->entries, pos);
+	return ENTRY_PTR(dict->entries, pos, dict->entry_size);
 }
 
 static void *
@@ -71,24 +71,24 @@ val_ptr(ArikkeiDict *dict, ArikkeiDictEntry *entry)
 static void
 set_entry(ArikkeiDict *dict, unsigned int pos, unsigned int next, uint32_t hash, const void *key, const void *val, unsigned int replace)
 {
-	ArikkeiDictEntry *entry = dict_entry_ptr(dict, pos);
+	ArikkeiDictEntry *entry = entry_ptr(dict, pos);
 	entry->next = next;
 	entry->hash = hash;
 	if (key) {
-		void *key_ptr = (char *) entry + dict->key_offset;
-		if (replace && dict->free_key) dict->free_key(key_ptr);
+		void *current_key = key_ptr(dict, entry);
+		if (replace && dict->free_key) dict->free_key(current_key);
 		if (dict->copy_key) {
-			dict->copy_key(key_ptr, key);
+			dict->copy_key(current_key, key);
 		} else {
-			memcpy(key_ptr, key, dict->key_size);
+			memcpy(current_key, key, dict->key_size);
 		}
 	}
-	void *val_ptr = (char *) entry + dict->val_offset;
-	if (replace && dict->free_value) dict->free_value(val_ptr);
+	void *current_val = val_ptr(dict, entry);
+	if (replace && dict->free_value) dict->free_value(current_val);
 	if (dict->copy_value) {
-		dict->copy_value(val_ptr, val);
+		dict->copy_value(current_val, val);
 	} else {
-		memcpy(val_ptr, val, dict->val_size);
+		memcpy(current_val, val, dict->val_size);
 	}
 }
 
@@ -177,15 +177,15 @@ dict_reallocate (ArikkeiDict *dict, unsigned int new_root_size)
 	unsigned int new_free = new_root_size;
 	for (unsigned int hval = 0; hval < dict->root_size; hval++) {
 		// Skip if root is empty
-		ArikkeiDictEntry *root_entry = dict_entry_ptr(dict, hval);
+		ArikkeiDictEntry *root_entry = entry_ptr(dict, hval);
 		if(root_entry->next == EMPTY) continue;
 		unsigned int pos = hval;
 		do {
-			ArikkeiDictEntry *entry = dict_entry_ptr(dict, pos);
+			ArikkeiDictEntry *entry = entry_ptr(dict, pos);
 			uint64_t new_hash = dict->hash(key_ptr(dict, entry), dict->seed);
 			uint32_t new_root_idx = new_hash % new_root_size;
 			uint32_t new_hval = new_hash >> 32;
-			ArikkeiDictEntry *new_root_entry = entry_ptr(dict, new_entries, new_root_idx);
+			ArikkeiDictEntry *new_root_entry = ENTRY_PTR(new_entries, new_root_idx, dict->entry_size);
 			if (new_root_entry->next == EMPTY) {
 				/* Copy old root to new and update hash */
 				memcpy(new_root_entry, entry, dict->entry_size);
@@ -194,7 +194,7 @@ dict_reallocate (ArikkeiDict *dict, unsigned int new_root_size)
 			} else {
 				unsigned int new_next = new_root_entry->next;
 				new_root_entry->next = new_free;
-				ArikkeiDictEntry *new_entry = entry_ptr(dict, new_entries, new_free);
+				ArikkeiDictEntry *new_entry = ENTRY_PTR(new_entries, new_free, dict->entry_size);
 				new_free = new_entry->next;
 				memcpy(new_entry, entry, dict->entry_size);
 				new_entry->hash = new_hval;
@@ -214,12 +214,12 @@ void
 arikkei_dict_release (ArikkeiDict *dict)
 {
 	for (unsigned int i = 0; i < dict->root_size; i++) {
-		ArikkeiDictEntry *root_entry = dict_entry_ptr(dict, i);
+		ArikkeiDictEntry *root_entry = entry_ptr(dict, i);
 		if (root_entry->next == EMPTY) continue;
 		clear_entry(dict, root_entry);
 		unsigned int pos = root_entry->next;
 		while (pos != END) {
-			ArikkeiDictEntry *entry = dict_entry_ptr(dict, pos);
+			ArikkeiDictEntry *entry = entry_ptr(dict, pos);
 			clear_entry(dict, entry);
 			pos = entry->next;
 		}
@@ -233,7 +233,7 @@ arikkei_dict_insert(ArikkeiDict *dict, const void *key, const void *val)
 	uint64_t hash = dict->hash(key, dict->seed);
 	uint32_t root_idx = hash % dict->root_size;
 	uint32_t hval = hash >> 32;
-	ArikkeiDictEntry *root_entry = dict_entry_ptr(dict, root_idx);
+	ArikkeiDictEntry *root_entry = entry_ptr(dict, root_idx);
 	if(root_entry->next == EMPTY) {
 		set_entry(dict, root_idx, END, hval, key, val, 0);
 		return;
@@ -244,7 +244,7 @@ arikkei_dict_insert(ArikkeiDict *dict, const void *key, const void *val)
 	}
 	unsigned int pos = root_entry->next;
 	while (pos != END) {
-		ArikkeiDictEntry *entry = dict_entry_ptr(dict, pos);
+		ArikkeiDictEntry *entry = entry_ptr(dict, pos);
 		if ((hval == entry->hash) && dict->equal(key, key_ptr(dict, entry))) {
 			set_entry(dict, pos, entry->next, hval, NULL, val, 1);
 			return;
@@ -253,7 +253,7 @@ arikkei_dict_insert(ArikkeiDict *dict, const void *key, const void *val)
 	}
 	if (dict->free != END) {
 		pos = dict->free;
-		ArikkeiDictEntry *entry = dict_entry_ptr(dict, pos);
+		ArikkeiDictEntry *entry = entry_ptr(dict, pos);
 		dict->free = entry->next;
 		set_entry(dict, pos, root_entry->next, hval, key, val, 0);
 		root_entry->next = pos;
@@ -269,7 +269,7 @@ arikkei_dict_remove(ArikkeiDict *dict, const void *key)
 	uint64_t hash = dict->hash(key, dict->seed);
 	uint32_t root_idx = hash % dict->root_size;
 	uint32_t hval = hash >> 32;
-	ArikkeiDictEntry *root_entry = dict_entry_ptr(dict, root_idx);
+	ArikkeiDictEntry *root_entry = entry_ptr(dict, root_idx);
 	if (root_entry->next == EMPTY) return 0;
 	if ((hval == root_entry->hash) && dict->equal (key, key_ptr(dict, root_entry))) {
 		/* Have to remove root key */
@@ -277,7 +277,7 @@ arikkei_dict_remove(ArikkeiDict *dict, const void *key)
 		/* Move next key to root position */
 		if (root_entry->next != END) {
 			int pos = root_entry->next;
-			ArikkeiDictEntry *entry = dict_entry_ptr(dict, pos);
+			ArikkeiDictEntry *entry = entry_ptr(dict, pos);
 			memcpy(root_entry, entry, dict->entry_size);
 			/* Add old entry to the free list */
 			entry->hash = hval;
@@ -291,7 +291,7 @@ arikkei_dict_remove(ArikkeiDict *dict, const void *key)
 	ArikkeiDictEntry *prev_entry = root_entry;
 	int pos = root_entry->next;
 	while (pos != END) {
-		ArikkeiDictEntry *entry = dict_entry_ptr(dict, pos);
+		ArikkeiDictEntry *entry = entry_ptr(dict, pos);
 		if ((hval == entry->hash) && dict->equal (key, key_ptr(dict, entry))) {
 			clear_entry(dict, entry);
 			prev_entry->next = entry->next;
@@ -309,21 +309,21 @@ void
 arikkei_dict_clear (ArikkeiDict *dict)
 {
 	for (unsigned int i = 0; i < dict->root_size; i++) {
-		ArikkeiDictEntry *root_entry = dict_entry_ptr(dict, i);
+		ArikkeiDictEntry *root_entry = entry_ptr(dict, i);
 		if (root_entry->next == EMPTY) continue;
 		clear_entry(dict, root_entry);
 		unsigned int pos = root_entry->next;
 		root_entry->next = EMPTY;
 		while (pos != END) {
-			ArikkeiDictEntry *entry = dict_entry_ptr(dict, pos);
+			ArikkeiDictEntry *entry = entry_ptr(dict, pos);
 			clear_entry(dict, entry);
 			pos = entry->next;
 		}
 	}
 	for (unsigned int i = dict->root_size; i < dict->size - 1; i++) {
-		dict_entry_ptr(dict, i)->next = i + 1;
+		entry_ptr(dict, i)->next = i + 1;
 	}
-	dict_entry_ptr(dict, dict->size - 1)->next = END;
+	entry_ptr(dict, dict->size - 1)->next = END;
 	dict->free = dict->root_size;
 }
 
@@ -339,13 +339,13 @@ arikkei_dict_lookup (ArikkeiDict *dict, const void *key)
 	uint64_t hash = dict->hash(key, dict->seed);
 	uint32_t root_idx = hash % dict->root_size;
 	uint32_t hval = hash >> 32;
-	ArikkeiDictEntry *entry = dict_entry_ptr(dict, root_idx);
+	ArikkeiDictEntry *entry = entry_ptr(dict, root_idx);
 	if (entry->next == EMPTY) return NULL;
 	if ((hval == entry->hash) && dict->equal (key, key_ptr(dict, entry))) {
 		return val_ptr(dict, entry);
 	}
 	for (unsigned int pos = entry->next; pos != END; pos = entry->next) {
-		entry = dict_entry_ptr(dict, pos);
+		entry = entry_ptr(dict, pos);
 		if ((hval == entry->hash) && dict->equal (key, key_ptr(dict, entry))) {
 			return val_ptr(dict, entry);
 		}
@@ -359,9 +359,9 @@ arikkei_dict_lookup_foreign (ArikkeiDict *dict, const void *foreign_key, uint64_
 	if (!foreign_key) return NULL;
 	unsigned int pos = hash % dict->root_size;
 	unsigned int hval = hash >> 32;
-	if (dict_entry_ptr(dict, pos)->next == EMPTY) return NULL;
+	if (entry_ptr(dict, pos)->next == EMPTY) return NULL;
 	do {
-		ArikkeiDictEntry *entry = dict_entry_ptr(dict, pos);
+		ArikkeiDictEntry *entry = entry_ptr(dict, pos);
 		if ((hval == entry->hash) && equal(foreign_key, key_ptr(dict, entry))) {
 			return val_ptr(dict, entry);
 		}
@@ -374,11 +374,11 @@ unsigned int
 arikkei_dict_forall (ArikkeiDict *dict, unsigned int (* forall) (const void *, const void *, void *), void *data)
 {
 	for (unsigned int i = 0; i < dict->root_size; i++) {
-		ArikkeiDictEntry *entry = dict_entry_ptr(dict, i);
+		ArikkeiDictEntry *entry = entry_ptr(dict, i);
 		if (entry->next == EMPTY) continue;
 		unsigned int pos = i;
 		do {
-			entry = dict_entry_ptr(dict, pos);
+			entry = entry_ptr(dict, pos);
 			if (!forall (key_ptr(dict, entry), val_ptr(dict, entry), data)) return 0;
 			pos = entry->next;
 		} while (pos != END);
@@ -391,7 +391,7 @@ arikkei_dict_remove_all (ArikkeiDict *dict, unsigned int (*remove) (const void *
 {
 	unsigned int n_removed = 0;
 	for (unsigned int hval = 0; hval < dict->root_size; hval++) {
-		ArikkeiDictEntry *root_entry = dict_entry_ptr(dict, hval);
+		ArikkeiDictEntry *root_entry = entry_ptr(dict, hval);
 		if (root_entry->next == EMPTY) continue;
 		unsigned int pos = root_entry->next;
 		ArikkeiDictEntry *prev;
@@ -405,7 +405,7 @@ arikkei_dict_remove_all (ArikkeiDict *dict, unsigned int (*remove) (const void *
 			prev = root_entry;
 		}
 		while (pos != END) {
-			ArikkeiDictEntry *entry = dict_entry_ptr(dict, pos);
+			ArikkeiDictEntry *entry = entry_ptr(dict, pos);
 			unsigned int next = entry->next;
 			if (remove(key_ptr(dict, entry), val_ptr(dict, entry), data)) {
 				/* Remove this entry */
@@ -437,14 +437,14 @@ arikkei_dict_get_stats (ArikkeiDict *dict, unsigned int *n_entries, unsigned int
 {
 	*n_entries = *n_root = *longest_chain = 0;
 	for (unsigned int i = 0; i < dict->root_size; i++) {
-		ArikkeiDictEntry *entry = dict_entry_ptr(dict, i);
+		ArikkeiDictEntry *entry = entry_ptr(dict, i);
 		if (entry->next == EMPTY) continue;
 		*n_entries += 1;
 		*n_root += 1;
 		unsigned int chain_length = 0;
 		unsigned int pos = entry->next;
 		while (pos != END) {
-			pos = dict_entry_ptr(dict, pos)->next;
+			pos = entry_ptr(dict, pos)->next;
 			*n_entries += 1;
 			chain_length += 1;
 		};
@@ -453,7 +453,7 @@ arikkei_dict_get_stats (ArikkeiDict *dict, unsigned int *n_entries, unsigned int
 	unsigned int pos = dict->free;
 	while (pos != END) {
 		*n_free += 1;
-		pos = dict_entry_ptr(dict, pos)->next;
+		pos = entry_ptr(dict, pos)->next;
 	}
 }
 
